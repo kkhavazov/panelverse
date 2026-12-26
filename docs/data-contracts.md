@@ -1,0 +1,84 @@
+# Data contracts
+
+## Current Bronze contract
+
+Each line of data/bronze/manifest.jsonl represents a logical request. Retries occur inside that request. All events carry run_id, source, ingested_at, request_key, url, params, status and record_count.
+
+| Status | Meaning |
+|---|---|
+| saved | A new file was stored |
+| cached | Previously saved bytes passed their checksum and were reused |
+| unchanged | A new HTTP response matched the cached bytes |
+| failed | An error was recorded. No usable file is promised |
+
+Successful events have file_path relative to the Bronze root and response_hash over the stored bytes. Select by run_id, including cached and unchanged events. Never infer run membership from the folder date. The manifest has no completion marker. Missing pages or interrupted runs can yield partial results even without failed events.
+
+Open Library docs are search hits. The same key may recur across queries. Accept work IDs matching OL followed by digits and W. Wikidata results.bindings rows can repeat the same ol.value and item.value with different authors. Retain all distinct item links. Source names are open_library and wikidata.
+
+## PV-202 completion record
+
+The `runs/<run_id>.json` file, relative to the Bronze root, holds one JSON object with `run_id` and `request_count`. The count is the expected number of manifest rows for this run once the ingestion code reaches finalization. It includes cached and failed requests, with retries still grouped into one logical request. For example, a run that logs one cached and one failed request has `request_count: 2`.
+
+Ingestion publishes the record atomically after the final manifest append. The inspector rejects malformed records. Its completion status contract is:
+
+| Completion record | Manifest rows for the run | Status |
+|---|---|---|
+| Absent, including for runs created before PV-202 | Any count | `unconfirmed` |
+| Present | Matches the record's `request_count` | `complete` |
+| Present | Fewer or more than `request_count` | `count mismatch` |
+
+Completion and success are separate: request failures remain visible and affect the inspector exit status even when the run is complete.
+
+## PV-203 Silver work hits
+
+The work reader takes an explicit, reconciled Bronze run with no failed Open Library requests. It checksum-verifies each selected Open Library payload, including cached files. One staged hit represents one valid work row in a logical request. Preserve `run_id`, `work_id`, `request_key`, `file_path` and `row_index` (zero-based within `docs`). Keep repeated hits here; the snapshot will deduplicate separately.
+
+Keep `original_title` verbatim when it is a string; missing or non-string input is null. The `normalized_title` is still a display title: use Unicode NFC, trim leading and trailing whitespace, and collapse each internal run of Unicode whitespace to a single space. Preserve case, punctuation and multilingual text. Null, empty or whitespace-only titles normalize to null.
+
+## PV-203 work snapshot
+
+Select one whole hit per `(run_id, work_id)`. Prefer a hit with a non-null normalized title. If multiple hits have one, keep the first; if none have one, keep the first hit. Return keys in first-seen order, even when a later hit supplies the selected title. Keep the original and normalized title and the selected hit's lineage together. An empty input produces no rows.
+
+The CLI publishes `work_snapshot/run_id=<run_id>/part.parquet` under `data/silver/`. Rebuilding the same run replaces the file rather than appending.
+
+## PV-203 work-hit lineage
+
+One row per `(run_id, request_key, file_path, row_index)`. Several hits for the same `work_id` are separate evidence if they differ on any part of this key. A repeated manifest reference to the same request, file and row within a run does not create new evidence; keep the first whole hit for that key and preserve first-seen order. An empty input yields no rows. Keep the source title, normalized title and work ID with each hit.
+
+The `work_hit_lineage` dataset writes `work_hit_lineage/run_id=<run_id>/part.parquet` under `data/silver/`. Each rebuild replaces that file and does not write the snapshot. The request manifest remains the record of all logical requests, including multiple uses of the same evidence.
+
+## PV-203 work-item links
+
+Read only checksum-verified Wikidata bindings from the same reconciled run as the Silver work snapshot. A failed Wikidata request blocks this build; a successful request with zero bindings does not. Each binding supplies an Open Library work ID at `ol.value` and a Wikidata item URI at `item.value`. Only include work IDs in the snapshot. Emit one `WorkItemLink` per `(run_id, work_id, item_uri)` in first-seen order, preserving the full item URI. A missing author does not invalidate a link, and repeated author bindings cannot add copies of it.
+
+The CLI publishes `work_item_link/run_id=<run_id>/part.parquet` under `data/silver/`. Build `work_snapshot` for the same run first. A rebuild replaces the link file. Author relationships will use their own grain in `item_author`.
+
+## PV-203 item authors
+
+For items in this run's `work_item_link` partition, retain one `ItemAuthor` per `(run_id, item_uri, author_uri)` in first-seen order. Preserve the full `item.value` and `author.value` URIs. The same relationship can recur under several Open Library work IDs. Distinct authors on an item and distinct items by an author each need their own rows. A missing optional `author` binding supplies no relationship. No qualifying bindings means an empty list.
+
+Build `item_author` after `work_item_link`. The CLI replaces `item_author/run_id=<run_id>/part.parquet` under `data/silver/` using the same run's verified Wikidata payloads.
+
+## PV-204 Gold coverage
+
+The DuckDB views `work_snapshot` and `work_item_link` each contain one selected run. Return exactly one row with columns `total_works`, `linked_works`, `coverage` in that order. The CLI attaches the run ID. Count distinct snapshot works and distinct snapshot works with at least one item link. Express coverage as a fraction from 0 to 1. An empty snapshot yields `(0, 0, NULL)`; a nonempty snapshot with no links has zero coverage. Missing partitions are errors, not empty datasets.
+
+The dbt table `run_coverage` adds `run_id` and materializes only the selected run. Every link must reference a snapshot row with the same `(run_id, work_id)`. The singular test `orphan_work_links` returns `run_id`, `work_id`, `item_uri` from each offending link, in that column order. Valid data returns zero rows. An unlinked snapshot work is valid.
+
+## PV-205 edition sample
+
+`--edition-sample` requests up to 50 entries at offset zero for the lexicographically first discovered work ID. The Bronze source `open_library_editions` retains the parent work in the request URL and counts all raw `entries`, including duplicates and missing keys. Inspection counts distinct valid edition IDs on that page only. Accept only complete `/books/OL123M`-style strings with one or more ASCII digits. Return the bare ID (`OL123M`) or `None` for invalid input. A work key is never an edition key.
+
+`work_edition` records observed relationships, not a complete edition catalog. Each page supplies a snapshot work ID from its request URL and a list of raw entries. Emit one `WorkEdition(run_id, work_id, edition_id)` per distinct triple in first-seen order across pages. Ignore invalid or absent edition keys. Keep different parent associations even when the same edition ID appears under both. A successful empty page yields no links; missing requests, failed requests or a parent outside the selected snapshot block publication.
+
+## Dataset grains
+
+| Dataset | Grain | Validation |
+|---|---|---|
+| work_snapshot | Run and Open Library work ID | One row per key, original and normalized title retained |
+| work_edition | Run, work ID and edition ID | Distinct observed pairs for snapshot works |
+| work_item_link | Run, work ID and Wikidata item URI | Work exists in selected snapshot |
+| item_author | Run, item URI and author URI | No invented creator for a missing binding |
+| coverage | One row per run | Distinct linked works divided by distinct valid works, null for zero denominator |
+
+Keep separate lineage rows for multiple source hits. Flag partial runs in coverage reports. Example fixture with three hits for two works and two author bindings for one linked work gives 50% coverage.

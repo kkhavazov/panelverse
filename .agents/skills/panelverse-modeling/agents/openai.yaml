@@ -1,0 +1,4 @@
+interface:
+  display_name: "PanelVerse Data Modeling"
+  short_description: "Build tested Silver and Gold datasets"
+  default_prompt: "Use $panelverse-modeling to pair on the next real feature in the repository. Leave the core logic for me and give me a check."

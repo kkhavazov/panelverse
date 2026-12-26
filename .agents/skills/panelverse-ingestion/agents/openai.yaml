@@ -1,0 +1,4 @@
+interface:
+  display_name: "PanelVerse Ingestion"
+  short_description: "Debug connectors, retries and Bronze replay"
+  default_prompt: "Use $panelverse-ingestion to pair on the next real feature in the repository. Leave the core logic for me and give me a check."

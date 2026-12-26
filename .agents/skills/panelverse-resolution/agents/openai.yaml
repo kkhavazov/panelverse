@@ -1,0 +1,4 @@
+interface:
+  display_name: "PanelVerse Entity Resolution"
+  short_description: "Evaluate matching rules and AI suggestions"
+  default_prompt: "Use $panelverse-resolution to pair on the next real feature in the repository. Leave the core logic for me and give me a check."

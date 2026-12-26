@@ -1,0 +1,9 @@
+name: panelverse
+version: "1.0.0"
+config-version: 2
+profile: panelverse
+model-paths: ["panelverse", "analytics/models"]
+test-paths: ["analytics/tests"]
+macro-paths: ["analytics/macros"]
+flags:
+  send_anonymous_usage_stats: false

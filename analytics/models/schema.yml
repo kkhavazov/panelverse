@@ -1,0 +1,28 @@
+version: 2
+models:
+  - name: work_snapshot
+    description: One representative Open Library work per work ID in the selected Silver run.
+    columns:
+      - name: work_id
+        data_tests: [not_null, unique]
+  - name: work_item_link
+    description: One distinct Wikidata item link per work and item URI in the selected run.
+    columns:
+      - name: work_id
+        data_tests: [not_null]
+      - name: item_uri
+        data_tests: [not_null]
+  - name: coverage
+    description: Counts snapshot works and measures Wikidata coverage for the selected run.
+  - name: run_coverage
+    description: Single-row coverage report replaced on each successful build.
+    columns:
+      - name: run_id
+        description: Ingestion run selected for this report.
+        data_tests: [not_null, unique]
+      - name: total_works
+        description: Number of distinct works in the selected snapshot.
+      - name: linked_works
+        description: Number of distinct snapshot works with at least one Wikidata item.
+      - name: coverage
+        description: Ratio between linked_works and total_works from 0.0 to 1.0. 0.0 means that linked_works are zero and NULL means total_works are zero. It measures the ratio of how many works are covered already to know what ratio of works have at least 1 Wikidata link.

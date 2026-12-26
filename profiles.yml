@@ -1,0 +1,7 @@
+panelverse:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('PANELVERSE_DB', 'data/panelverse.duckdb') }}"
+      threads: 1
