@@ -137,8 +137,27 @@ def select_work_editions(
     run_id: str, pages: Iterable[tuple[str, list[dict]]],
 ) -> list[WorkEdition]:
     """Return distinct work-edition relationships in first-seen order."""
-    # TODO(learner) PV-205: Use edition_id_from_key and preserve each valid parent-child pair.
-    raise NotImplementedError("PV-205: implement select_work_editions")
+    results = {}
+    for page in pages:
+        for edit in page[1]:
+
+            
+            if edit == {} or "key" not in edit.keys():
+                continue
+            editions_id = edition_id_from_key(edit["key"])
+            if editions_id == None:
+                continue
+            if (page[0],editions_id) in results.keys():
+                continue
+            temp = WorkEdition(
+                run_id=run_id,
+                work_id=page[0],
+                edition_id=editions_id
+            )
+            
+            results[(page[0],editions_id)] = temp
+    return list(results.values())
+
 
 
 def _edition_pages(bronze_root: Path, run_id: str, work_ids: set[str]):
@@ -153,17 +172,107 @@ def _edition_pages(bronze_root: Path, run_id: str, work_ids: set[str]):
         yield match[1], read_payload(bronze_root, event)["entries"]
 
 
-def build_work_editions(bronze_root: Path, silver_root: Path, run_id: str) -> Path:
+def _snapshot_work_ids(silver_root: Path, run_id: str) -> set[str]:
     snapshot = pl.read_parquet(_dataset_path(silver_root, run_id, "work_snapshot"),
                                columns=["work_id", "run_id"], hive_partitioning=False)
     if any(value != run_id for value in snapshot["run_id"]):
         raise ValueError("Unexpected run ID in work_snapshot")
-    pages = _edition_pages(bronze_root, run_id, set(snapshot["work_id"]))
+    return set(snapshot["work_id"])
+
+
+def build_work_editions(bronze_root: Path, silver_root: Path, run_id: str) -> Path:
+    pages = _edition_pages(bronze_root, run_id, _snapshot_work_ids(silver_root, run_id))
     rows = select_work_editions(run_id, pages)
     frame = pl.DataFrame([asdict(row) for row in rows], schema={
         "run_id": pl.String, "work_id": pl.String, "edition_id": pl.String,
     })
     return _write_partition(frame, _dataset_path(silver_root, run_id, "work_edition"))
+
+
+def isbn13_checksum_valid(digits: str) -> bool:
+    """Check the final digit of an already normalized 13-digit ISBN candidate."""
+    if len(digits) != 13:
+        return False
+    last_digit = int(digits[-1])
+    summ = 0
+    for i, digit in enumerate(digits[:-1], 1):
+        
+        if i%2 == 1:
+            summ += int(digit)
+        else:
+            summ += int(digit) * 3
+    if (summ + last_digit) % 10 == 0:
+        return True
+    return False
+    
+
+
+def isbn10_checksum_valid(digits: str) -> bool:
+    """Check a normalized ISBN-10 candidate, including a possible final X."""
+    if len(digits) != 10:
+        return False
+    if digits[-1] == "X":
+        last_digit = 10
+    else:
+        last_digit = int(digits[-1])
+    summ = 0
+    for i, digit in enumerate(digits[:-1]):
+        if digit == "X":
+            digit = 10
+        else:
+            digit = int(digit)
+        summ += digit * (10-i)
+    if (summ + last_digit) % 11 == 0:
+        return True
+    return False
+
+
+def _isbn_values(entry: dict, field: str) -> Iterator[str]:
+    values = entry.get(field)
+    if not isinstance(values, list):
+        return
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        digits = value.replace("-", "").replace(" ", "")
+        if field == "isbn_10":
+            digits = digits.replace("x", "X")
+            if re.fullmatch(r"[0-9]{9}[0-9X]", digits) and isbn10_checksum_valid(digits):
+                yield digits
+        elif re.fullmatch(r"97[89][0-9]{10}", digits) and isbn13_checksum_valid(digits):
+            yield digits
+
+
+def build_edition_isbn13(bronze_root: Path, silver_root: Path, run_id: str) -> Path:
+    """Publish distinct validated ISBN-13s for observed work-edition pairs."""
+    return _build_edition_isbns(bronze_root, silver_root, run_id, "isbn_13")
+
+
+def build_edition_isbn10(bronze_root: Path, silver_root: Path, run_id: str) -> Path:
+    """Publish distinct validated ISBN-10s for observed work-edition pairs."""
+    return _build_edition_isbns(bronze_root, silver_root, run_id, "isbn_10")
+
+
+def _build_edition_isbns(bronze_root: Path, silver_root: Path, run_id: str, field: str) -> Path:
+    links = pl.read_parquet(_dataset_path(silver_root, run_id, "work_edition"),
+                            hive_partitioning=False)
+    if any(value != run_id for value in links["run_id"]):
+        raise ValueError("Unexpected run ID in work_edition")
+    pairs = set(links.select("work_id", "edition_id").iter_rows())
+    pages = _edition_pages(bronze_root, run_id, _snapshot_work_ids(silver_root, run_id))
+    rows = {}
+    for work_id, entries in pages:
+        for entry in entries:
+            edition_id = edition_id_from_key(entry.get("key"))
+            if edition_id is None or (work_id, edition_id) not in pairs:
+                continue
+            for isbn in _isbn_values(entry, field):
+                rows[(run_id, edition_id, isbn)] = None
+    frame = pl.DataFrame(list(rows), orient="row", schema={
+        "run_id": pl.String, "edition_id": pl.String, field: pl.String,
+    })
+    dataset = "edition_isbn10" if field == "isbn_10" else "edition_isbn13"
+    return _write_partition(frame, _dataset_path(silver_root, run_id, dataset))
 
 
 def select_work_item_links(
@@ -281,6 +390,8 @@ def main() -> None:
     builders = {
         "work_snapshot": build_work_snapshot,
         "work_edition": build_work_editions,
+        "edition_isbn13": build_edition_isbn13,
+        "edition_isbn10": build_edition_isbn10,
         "work_hit_lineage": build_work_hit_lineage,
         "work_item_link": build_work_item_links,
         "item_author": build_item_authors,

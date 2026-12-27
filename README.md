@@ -1,8 +1,8 @@
 # PanelVerse
 
-**In progress — [PV-205](docs/roadmap.md): link editions to snapshot works.** The DuckDB report and dbt mart share the documented coverage query.
+**In progress — [PV-205](docs/roadmap.md): paginate edition samples.** The DuckDB report and dbt mart share the documented coverage query.
 
-Optional `--edition-sample` adds one Bronze page for the lexicographically first work ID found. Inspection counts distinct valid editions on that page. The Silver `--dataset work_edition` build requires a same-run snapshot and awaits `select_work_editions`. Run `uv run --frozen python -m unittest -v tests.test_editions` for the offline fixture.
+Optional `--edition-sample` adds one Bronze page for the lexicographically first work ID found. Multiple pages (`--edition-pages` above 1) await the offset selector. After building the same-run snapshot, build `--dataset work_edition`, then `--dataset edition_isbn13` and `--dataset edition_isbn10` separately with `uv run --frozen python -m panelverse.silver --run-id RUN_ID`. Run `uv run --frozen python -m unittest -v tests.test_editions` for the offline fixture.
 
 Build a replayable catalog of work metadata with two public sources. Start from the repository root in each terminal. Use Python 3.12 and [uv](https://docs.astral.sh/uv/). No API key, database server or AI account is required.
 

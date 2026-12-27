@@ -25,12 +25,37 @@ def open_library(fetch, title, pages):
             break
 
 
-def fetch_edition_page(fetch, work_id: str):
-    """Fetch the first edition page for one Open Library work."""
+EDITION_PAGE_SIZE = 50
+
+
+def next_edition_offset(offset: int, received: int, total: int | None) -> int | None:
+    """Return the next raw entry offset, or None when the page ends the sample."""
+    # TODO(learner) PV-205: Decide whether to continue using the edition paging contract.
+    raise NotImplementedError("PV-205: implement next_edition_offset")
+
+
+def fetch_edition_page(fetch, work_id: str, offset: int = 0):
+    """Fetch one edition page for one Open Library work."""
     if not re.fullmatch(r"OL[0-9]+W", work_id):
         raise ValueError("Invalid work identifier")
     return fetch("open_library_editions", f"https://openlibrary.org/works/{work_id}/editions.json",
-                 {"limit": 50, "offset": 0})
+                 {"limit": EDITION_PAGE_SIZE, "offset": offset})
+
+
+def fetch_edition_pages(fetch, work_id: str, max_pages: int) -> None:
+    """Bound edition requests independently of the provider's reported size."""
+    offset = 0
+    for page in range(max_pages):
+        payload = fetch_edition_page(fetch, work_id, offset)
+        if payload is None or page + 1 == max_pages:
+            return
+        total = payload.get("size")
+        if type(total) is not int or total < 0:
+            total = None
+        following = next_edition_offset(offset, len(payload["entries"]), total)
+        if following is None:
+            return
+        offset = following
 
 
 def edition_id_from_key(key: object) -> str | None:

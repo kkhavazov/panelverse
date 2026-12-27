@@ -10,11 +10,46 @@ import polars as pl
 
 from panelverse.__main__ import ingest
 from panelverse.inspect_run import inspect
-from panelverse.silver import WorkEdition, build_work_editions, build_work_snapshot, select_work_editions
-from panelverse.sources import edition_id_from_key
+from panelverse.silver import (
+    WorkEdition, build_edition_isbn10, build_edition_isbn13, build_work_editions, build_work_snapshot,
+    isbn10_checksum_valid, isbn13_checksum_valid, select_work_editions,
+)
+from panelverse.sources import edition_id_from_key, next_edition_offset
 
 
 class Editions(unittest.TestCase):
+    def test_next_edition_offset(self):
+        self.assertEqual(next_edition_offset(0, 50, 51), 50)
+        self.assertEqual(next_edition_offset(50, 7, 80), 57)
+        self.assertIsNone(next_edition_offset(50, 30, 80))
+        self.assertIsNone(next_edition_offset(50, 5, 52))
+        self.assertIsNone(next_edition_offset(50, 0, 80))
+        self.assertEqual(next_edition_offset(50, 50, None), 100)
+        self.assertIsNone(next_edition_offset(0, 7, None))
+
+    def test_edition_page_cap_and_cached_replay(self):
+        offsets = []
+
+        def respond(request):
+            if request.url.path == "/search.json":
+                return httpx.Response(200, json={"docs": [{"key": "/works/OL1W"}]})
+            if request.url.path == "/sparql":
+                return httpx.Response(200, json={"results": {"bindings": []}})
+            offset = int(request.url.params["offset"])
+            offsets.append(offset)
+            entries = [{"key": "/books/OL5M"}, {}] if offset == 0 else [{"key": "/books/OL6M"}]
+            return httpx.Response(200, json={"size": 100, "entries": entries})
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            for _ in range(2):
+                run = ingest(client, ["Example"], 1, self.root,
+                             edition_sample=True, edition_pages=2)["run_id"]
+        self.assertEqual(offsets, [0, 2])
+        silver = self.root / "silver"
+        build_work_snapshot(self.root, silver, run)
+        path = build_work_editions(self.root, silver, run)
+        self.assertEqual(pl.read_parquet(path)["edition_id"].to_list(), ["OL5M", "OL6M"])
+
     def test_edition_keys(self):
         self.assertEqual(edition_id_from_key("/books/OL123M"), "OL123M")
         for key in (None, 42, "", "OL123M", "/works/OL123M", "/books/OL123W",
@@ -35,7 +70,7 @@ class Editions(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def sample(self):
+    def sample(self, entries=None):
         def respond(request):
             if request.url.path == "/search.json":
                 return httpx.Response(200, json={"docs": [{"key": "/works/OL2W"},
@@ -43,7 +78,7 @@ class Editions(unittest.TestCase):
             if request.url.path == "/sparql":
                 return httpx.Response(200, json={"results": {"bindings": []}})
             self.assertEqual(request.url.path, "/works/OL1W/editions.json")
-            return httpx.Response(200, json={"entries": [
+            return httpx.Response(200, json={"entries": entries if entries is not None else [
                 {"key": "/books/OL5M"}, {"key": "/books/OL5M"}, {"key": "/books/OL6M"},
                 {"key": "/works/OL1W"}, {},
             ]})
@@ -57,6 +92,57 @@ class Editions(unittest.TestCase):
         event = json.loads((self.root / "manifest.jsonl").read_text().splitlines()[-1])
         self.assertEqual((event["run_id"], event["source"], event["status"], event["record_count"]),
                          (run, "open_library_editions", "cached", 5))
+
+    def test_isbn13_checksum(self):
+        self.assertTrue(isbn13_checksum_valid("9780306406157"))
+        self.assertFalse(isbn13_checksum_valid("9780306406158"))
+        self.assertTrue(isbn13_checksum_valid("9780306406140"))
+        self.assertFalse(isbn13_checksum_valid("9780306406147"))
+
+    def test_isbn10_checksum(self):
+        self.assertTrue(isbn10_checksum_valid("0306406152"))
+        self.assertFalse(isbn10_checksum_valid("0306406153"))
+        self.assertTrue(isbn10_checksum_valid("080442957X"))
+        self.assertFalse(isbn10_checksum_valid("030640615X"))
+        self.assertTrue(isbn10_checksum_valid("0140328726"))
+        self.assertTrue(isbn10_checksum_valid("0306406160"))
+
+    def test_edition_isbn10_rebuild(self):
+        run = self.sample([
+            {"key": "/books/OL5M", "isbn_10": ["0-8044-2957-x", "080442957X", "0306406153"]},
+            {"key": "/books/OL6M", "isbn_10": ["0 306 40615 2", "X306406152", None]},
+        ])
+        silver = self.root / "silver"
+        build_work_snapshot(self.root, silver, run)
+        build_work_editions(self.root, silver, run)
+        for _ in range(2):
+            path = build_edition_isbn10(self.root, silver, run)
+            self.assertEqual(path, silver / "edition_isbn10" / f"run_id={run}" / "part.parquet")
+            frame = pl.read_parquet(path)
+            self.assertEqual(frame.columns, ["run_id", "edition_id", "isbn_10"])
+            self.assertEqual(frame.rows(), [
+                (run, "OL5M", "080442957X"), (run, "OL6M", "0306406152"),
+            ])
+
+    def test_isbn13_detects_swapped_six_and_four(self):
+        # Swap 6 and 4 in 9780306406157 without changing the check digit.
+        self.assertFalse(isbn13_checksum_valid("9780304606157"))
+
+    def test_edition_isbn13_rebuild(self):
+        run = self.sample([
+            {"key": "/books/OL5M", "isbn_13": ["978-0-306-40615-7", "9780306406158", None]},
+            {"key": "/books/OL5M", "isbn_13": ["978 0306406157", "9780306406140"]},
+            {"key": "/books/OL6M", "isbn_13": "9780306406157"},
+            {"key": "/works/OL1W", "isbn_13": ["9780306406157"]},
+        ])
+        silver = self.root / "silver"
+        build_work_snapshot(self.root, silver, run)
+        build_work_editions(self.root, silver, run)
+        for _ in range(2):
+            path = build_edition_isbn13(self.root, silver, run)
+            self.assertEqual(pl.read_parquet(path).rows(), [
+                (run, "OL5M", "9780306406157"), (run, "OL5M", "9780306406140"),
+            ])
 
     def test_inspect_distinct_editions(self):
         run = self.sample()
@@ -78,6 +164,10 @@ class Editions(unittest.TestCase):
             WorkEdition("A", "OL1W", "OL3M"),
         ])
         self.assertEqual(select_work_editions("B", [("OL1W", [])]), [])
+
+    def test_missing_key_does_not_hide_later_editions(self):
+        pages = [("OL1W", [{"title": "Missing identifier"}, {"key": "/books/OL7M"}])]
+        self.assertEqual(select_work_editions("A", pages), [WorkEdition("A", "OL1W", "OL7M")])
 
     def test_cached_editions_rebuild(self):
         self.sample()

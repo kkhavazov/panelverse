@@ -67,9 +67,21 @@ The dbt table `run_coverage` adds `run_id` and materializes only the selected ru
 
 ## PV-205 edition sample
 
-`--edition-sample` requests up to 50 entries at offset zero for the lexicographically first discovered work ID. The Bronze source `open_library_editions` retains the parent work in the request URL and counts all raw `entries`, including duplicates and missing keys. Inspection counts distinct valid edition IDs on that page only. Accept only complete `/books/OL123M`-style strings with one or more ASCII digits. Return the bare ID (`OL123M`) or `None` for invalid input. A work key is never an edition key.
+`--edition-sample` starts at offset zero for the lexicographically first discovered work ID. The Bronze source `open_library_editions` retains the parent work in the request URL and counts all raw `entries`, including duplicates and missing keys. Inspection counts distinct valid edition IDs on each page separately. Accept only complete `/books/OL123M`-style strings with one or more ASCII digits. Return the bare ID (`OL123M`) or `None` for invalid input. A work key is never an edition key.
+
+`--edition-pages` caps requests (default one), with 50 entries requested per page. Offsets count raw entries, not valid or distinct editions. An empty page always ends paging. With a known total (`size`), stop at or beyond that total, allowing short intermediate pages. With unknown total, a short page ends paging. Failed requests stop the sample and remain in the manifest.
 
 `work_edition` records observed relationships, not a complete edition catalog. Each page supplies a snapshot work ID from its request URL and a list of raw entries. Emit one `WorkEdition(run_id, work_id, edition_id)` per distinct triple in first-seen order across pages. Ignore invalid or absent edition keys. Keep different parent associations even when the same edition ID appears under both. A successful empty page yields no links; missing requests, failed requests or a parent outside the selected snapshot block publication.
+
+## PV-205 ISBN-13
+
+Build `edition_isbn13` after `work_edition`. For observed work-edition pairs, read strings from `isbn_13` arrays. Strip ASCII spaces and hyphens; require 13 ASCII digits starting with 978 or 979. The learner validator receives only these normalized strings. ISBN-13 weights alternate 1 and 3 starting on the left; the final check digit makes the weighted total divisible by 10. This checks transcription, not whether an ISBN was issued.
+
+Keep one row per `(run_id, edition_id, isbn_13)` in first-seen order. Store ISBNs as strings. Missing, malformed and invalid values produce no relationship. Preserve raw evidence in Bronze.
+
+## PV-205 ISBN-10
+
+Build `edition_isbn10` after `work_edition`. Read strings from `isbn_10` arrays, strip ASCII spaces and hyphens, and normalize lowercase `x` to `X`. The validator receives nine ASCII digits followed by one digit or `X`. The weights from left to right are 10 through 1; a final `X` represents 10. A valid weighted total is divisible by 11. Preserve leading zeros and the final `X` in storage. Deduplicate within each run and edition in first-seen order.
 
 ## Dataset grains
 
@@ -77,6 +89,8 @@ The dbt table `run_coverage` adds `run_id` and materializes only the selected ru
 |---|---|---|
 | work_snapshot | Run and Open Library work ID | One row per key, original and normalized title retained |
 | work_edition | Run, work ID and edition ID | Distinct observed pairs for snapshot works |
+| edition_isbn13 | Run, edition ID and ISBN-13 | Distinct normalized values passing the check digit test |
+| edition_isbn10 | Run, edition ID and ISBN-10 | Distinct normalized values passing the check digit test |
 | work_item_link | Run, work ID and Wikidata item URI | Work exists in selected snapshot |
 | item_author | Run, item URI and author URI | No invented creator for a missing binding |
 | coverage | One row per run | Distinct linked works divided by distinct valid works, null for zero denominator |

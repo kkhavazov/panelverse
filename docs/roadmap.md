@@ -1,4 +1,4 @@
-# PV-205 · Link editions to snapshot works (in progress)
+# PV-205 · Paginate edition samples (in progress)
 
 **Completed — PV-201:** The inspector uses the same selector for latest and explicit runs. Offline tests verify that both modes agree for the latest run, cached pages count, failed requests stay visible, and modified files fail checksum validation.
 
@@ -22,14 +22,20 @@
 
 **Completed — PV-205 edition keys:** `edition_id_from_key` validates canonical book keys. The inspector counts distinct editions without changing Bronze record counts.
 
-**Your part:** Implement `select_work_editions` in `panelverse/silver.py` following the [relationship contract](data-contracts.md#pv-205-edition-sample). The Silver CLI supplies verified pages and publishes the result.
+**Completed — PV-205 work-edition relationships:** Silver preserves first-seen distinct work-edition pairs across pages, including multiple parents, and replaces the same partition on cached rebuilds.
+
+**Completed — PV-205 ISBN-13:** The validator handles a zero check digit and rejects the tested digit swap. Offline builds verify normalization, deduplication and repeatable Parquet output.
+
+**Completed — PV-205 ISBN-10:** Silver validates numeric and X check digits, preserves leading zeros and rebuilds the edition ISBN-10 partition without duplicates.
+
+**Your part:** Implement `next_edition_offset` in `panelverse/sources.py` following the [edition paging contract](data-contracts.md#pv-205-edition-sample). The ingestion CLI handles the request cap and passes raw page counts.
 
 ```bash
 uv run --frozen python -m unittest -v tests.test_editions
 uv run --frozen python -m unittest -v
 ```
 
-The cross-page selection and cached rebuild tests currently raise `NotImplementedError`.
+The offset and multi-page cache replay tests currently raise `NotImplementedError`.
 
 ## Implementation backlog
 
