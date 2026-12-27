@@ -1,8 +1,10 @@
 # PanelVerse
 
-**In progress — [PV-205](docs/roadmap.md): paginate edition samples.** The DuckDB report and dbt mart share the documented coverage query.
+**In progress — [PV-302](docs/roadmap.md): volume conflict evidence.** Rank a Silver snapshot with `uv run --frozen python -m panelverse.resolution --run-id RUN_ID --similar-title "Akira Vol. 1"`. The optional `--check-volumes` flag awaits `volume_from_key`.
 
-Optional `--edition-sample` adds one Bronze page for the lexicographically first work ID found. Multiple pages (`--edition-pages` above 1) await the offset selector. After building the same-run snapshot, build `--dataset work_edition`, then `--dataset edition_isbn13` and `--dataset edition_isbn10` separately with `uv run --frozen python -m panelverse.silver --run-id RUN_ID`. Run `uv run --frozen python -m unittest -v tests.test_editions` for the offline fixture.
+Replace the similarity argument with `--title Dune --title Akira` for exact title keys, `--labels labels.jsonl` to measure [candidate recall](docs/data-contracts.md#pv-301-candidate-recall) or `--wikidata-items items.jsonl` to search [multilingual aliases](docs/data-contracts.md#pv-301-wikidata-aliases). Use `--labels labels.jsonl --compare-items items.jsonl --workload` to compare recall and candidate counts. Run `uv run --frozen python -m unittest -v tests.test_resolution` for offline fixtures.
+
+Optional `--edition-sample --edition-pages 2` fetches up to two pages for the lexicographically first work ID found. Alternatively, `--edition-works 3` selects up to three works. To continue, repeat the same search with `--edition-works 3 --edition-after WORK_ID`, using the previous successful batch's `last_edition_work`. After building the same-run snapshot, build `--dataset work_edition`, then `--dataset edition_isbn13` and `--dataset edition_isbn10` separately with `uv run --frozen python -m panelverse.silver --run-id RUN_ID`. Run `uv run --frozen python -m unittest -v tests.test_editions` for the offline fixture.
 
 Build a replayable catalog of work metadata with two public sources. Start from the repository root in each terminal. Use Python 3.12 and [uv](https://docs.astral.sh/uv/). No API key, database server or AI account is required.
 

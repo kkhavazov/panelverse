@@ -73,6 +73,10 @@ The dbt table `run_coverage` adds `run_id` and materializes only the selected ru
 
 `work_edition` records observed relationships, not a complete edition catalog. Each page supplies a snapshot work ID from its request URL and a list of raw entries. Emit one `WorkEdition(run_id, work_id, edition_id)` per distinct triple in first-seen order across pages. Ignore invalid or absent edition keys. Keep different parent associations even when the same edition ID appears under both. A successful empty page yields no links; missing requests, failed requests or a parent outside the selected snapshot block publication.
 
+## PV-205 edition batches
+
+`--edition-works N` selects at most N distinct discovered work IDs in ascending string order. The optional `--edition-after` cursor excludes IDs at or before its value, even if the cursor itself is absent. Inputs are valid bare work IDs and N is positive. Each selected work starts at offset zero with its own page cap. A successful nonempty batch reports `last_edition_work` for manual continuation. This marks work selection, not complete edition coverage. Use the same search inputs; newly discovered earlier IDs require a fresh sweep.
+
 ## PV-205 ISBN-13
 
 Build `edition_isbn13` after `work_edition`. For observed work-edition pairs, read strings from `isbn_13` arrays. Strip ASCII spaces and hyphens; require 13 ASCII digits starting with 978 or 979. The learner validator receives only these normalized strings. ISBN-13 weights alternate 1 and 3 starting on the left; the final check digit makes the weighted total divisible by 10. This checks transcription, not whether an ISBN was issued.
@@ -82,6 +86,44 @@ Keep one row per `(run_id, edition_id, isbn_13)` in first-seen order. Store ISBN
 ## PV-205 ISBN-10
 
 Build `edition_isbn10` after `work_edition`. Read strings from `isbn_10` arrays, strip ASCII spaces and hyphens, and normalize lowercase `x` to `X`. The validator receives nine ASCII digits followed by one digit or `X`. The weights from left to right are 10 through 1; a final `X` represents 10. A valid weighted total is divisible by 11. Preserve leading zeros and the final `X` in storage. Deduplicate within each run and edition in first-seen order.
+
+## PV-301 title search keys
+
+For comparison only, use Unicode NFKC compatibility normalization, case folding and single spaces between words. Discard surrounding whitespace. Return `None` for missing, empty or whitespace-only titles. Retain accents, punctuation, non-Latin text and volume numbers. Never overwrite the original or display title with the search key.
+
+The local search returns every matching work in the selected snapshot, preserving its `run_id`, `work_id` and `normalized_title`. Missing keys cannot match. Equal keys suggest candidates, not identity.
+
+For batch search, the in-memory index maps each nonempty `title_search_key` to a list of complete work rows in snapshot order. Omit missing keys. A batch returns one result per query in input order, including repeated queries and empty candidate lists.
+
+## PV-301 candidate recall
+
+`--labels` reads UTF-8 JSONL with one positive work-level pair per line, for example `{"run_id":"A","query_id":"q1","title":"Dune","work_id":"OL1W"}`. Each query ID has one title and may have multiple expected works. Only titles are used for retrieval. Duplicate pairs count once. A work retrieved for a different query does not count as a hit.
+
+Report the fraction of distinct expected pairs retrieved, or null when there are no expected pairs. Extra candidates do not reduce recall. Evaluate against the selected snapshot; the synthetic tests measure local behavior, not live catalog quality.
+
+## PV-301 Wikidata aliases
+
+`--wikidata-items` accepts a curated UTF-8 JSONL sample of work-level Wikidata items, one per line, such as `{"id":"Q1","labels":{"en":{"value":"Example"}},"aliases":{"de":[{"value":"Beispiel"}]}}`. Supply work items independently of P648 links. Only label and alias strings enter lookup, in file order within each field, labels first. Claims are ignored.
+
+Use the existing title key and one selected run's index. Return complete snapshot rows once per work ID per item, in first-hit order, retaining snapshot order within each bucket. Blank or unknown titles contribute nothing. Empty results remain visible. These are candidates only.
+
+## PV-301 retrieval comparison
+
+Use `--labels labels.jsonl --compare-items items.jsonl` on one Silver snapshot. Each distinct labeled query ID must correspond to exactly one Wikidata item ID; file order may differ. The baseline uses the labeled query title. The alternative uses the item's own labels and aliases. Both use the same expected work pairs.
+
+Count `recovered_pairs` (labeled positives found only by the alternative) and `lost_pairs` (labeled positives found only by the baseline). Unlabeled pairs do not affect these counts. With no positives both counts are zero and recall is null.
+
+## PV-301 candidate workload
+
+With `--workload`, the comparison report adds separate `baseline` and `aliases` summaries under `workload`. Each summary counts queries with `zero`, `one` or `multiple` distinct candidate works. Include every query exactly once, even when there are no hits. Pairs are distinct `(query_id, work_id)` tuples for the given query IDs. All retrieved candidates count, including unlabeled ones. An empty query set has three zero counts. These counts measure workload, not match correctness.
+
+## PV-301 title similarity
+
+`--similar-title` ranks works in a selected snapshot for review. Tokens are distinct Unicode word sequences from the existing search key. Jaccard similarity is the fraction of all distinct tokens shared by both titles. Two empty sets have no score (`None`); one empty set scores zero against a nonempty set. Only candidates sharing a token are displayed, by descending score then ascending work ID. A score is not an identity decision.
+
+## PV-302 volume evidence
+
+`--check-volumes` adds evidence to `--similar-title` results. `volume_from_key` receives a normalized key or `None`. Recognize a final standalone `vol`, `vol.` or `volume` followed by a space and an ASCII integer (including zero and leading zeros). Return `None` for unsupported formats such as bare numbers, ranges and Roman numerals. Never infer volume one. The conflict flag is null if either side is unknown, true for different explicit numbers and false for equal numbers. Equal numbers alone do not establish identity.
 
 ## Dataset grains
 

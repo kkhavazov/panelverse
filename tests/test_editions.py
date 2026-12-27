@@ -4,6 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import polars as pl
@@ -14,10 +15,49 @@ from panelverse.silver import (
     WorkEdition, build_edition_isbn10, build_edition_isbn13, build_work_editions, build_work_snapshot,
     isbn10_checksum_valid, isbn13_checksum_valid, select_work_editions,
 )
-from panelverse.sources import edition_id_from_key, next_edition_offset
+from panelverse.sources import edition_id_from_key, next_edition_offset, select_edition_batch
 
 
 class Editions(unittest.TestCase):
+    def test_edition_batch_boundaries(self):
+        works = ["OL3W", "OL2W", "OL10W", "OL2W", "OL4W"]
+        self.assertEqual(select_edition_batch(iter(works), None, 3), ["OL10W", "OL2W", "OL3W"])
+        self.assertEqual(select_edition_batch(works, "OL2W", 1), ["OL3W"])
+        self.assertEqual(select_edition_batch(works, "OL1W", 5), ["OL2W", "OL3W", "OL4W"])
+        self.assertEqual(select_edition_batch(works, "OL4W", 2), [])
+        self.assertEqual(select_edition_batch([], None, 2), [])
+
+    def test_batch_is_stable_across_input_orders_and_repeated_hits(self):
+        works = ["OL4W", "OL4W", "OL3W", "OL1W", "OL2W"]
+        for ids in (works, reversed(works)):
+            self.assertEqual(select_edition_batch(ids, None, 2), ["OL1W", "OL2W"])
+
+    @patch("panelverse.bronze.time.sleep")
+    def test_edition_batch_reaches_silver(self, _sleep):
+        requested = []
+
+        def respond(request):
+            if request.url.path == "/search.json":
+                return httpx.Response(200, json={"docs": [
+                    {"key": f"/works/OL{n}W"} for n in (4, 3, 1, 2, 2)
+                ]})
+            if request.url.path == "/sparql":
+                return httpx.Response(200, json={"results": {"bindings": []}})
+            requested.append(request.url.path)
+            return httpx.Response(200, json={"entries": [{"key": "/books/OL7M"}]})
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            result = ingest(client, ["Example"], 1, self.root, edition_works=2, edition_after="OL1W")
+        self.assertEqual(requested, ["/works/OL2W/editions.json", "/works/OL3W/editions.json"])
+        self.assertEqual(result["last_edition_work"], "OL3W")
+        run = result["run_id"]
+        silver = self.root / "silver"
+        build_work_snapshot(self.root, silver, run)
+        path = build_work_editions(self.root, silver, run)
+        self.assertEqual(pl.read_parquet(path).rows(), [
+            (run, "OL2W", "OL7M"), (run, "OL3W", "OL7M"),
+        ])
+
     def test_next_edition_offset(self):
         self.assertEqual(next_edition_offset(0, 50, 51), 50)
         self.assertEqual(next_edition_offset(50, 7, 80), 57)
@@ -26,6 +66,14 @@ class Editions(unittest.TestCase):
         self.assertIsNone(next_edition_offset(50, 0, 80))
         self.assertEqual(next_edition_offset(50, 50, None), 100)
         self.assertIsNone(next_edition_offset(0, 7, None))
+
+    @patch("panelverse.sources.EDITION_PAGE_SIZE", 25)
+    def test_unknown_total_uses_requested_page_size(self):
+        self.assertEqual(next_edition_offset(25, 25, None), 50)
+        self.assertIsNone(next_edition_offset(25, 24, None))
+
+    def test_unknown_total_when_provider_exceeds_requested_limit(self):
+        self.assertEqual(next_edition_offset(50, 52, None), 102)
 
     def test_edition_page_cap_and_cached_replay(self):
         offsets = []

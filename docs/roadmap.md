@@ -1,4 +1,4 @@
-# PV-205 · Paginate edition samples (in progress)
+# PV-302 · Detect explicit volume conflicts (in progress)
 
 **Completed — PV-201:** The inspector uses the same selector for latest and explicit runs. Offline tests verify that both modes agree for the latest run, cached pages count, failed requests stay visible, and modified files fail checksum validation.
 
@@ -28,14 +28,32 @@
 
 **Completed — PV-205 ISBN-10:** Silver validates numeric and X check digits, preserves leading zeros and rebuilds the edition ISBN-10 partition without duplicates.
 
-**Your part:** Implement `next_edition_offset` in `panelverse/sources.py` following the [edition paging contract](data-contracts.md#pv-205-edition-sample). The ingestion CLI handles the request cap and passes raw page counts.
+**Completed — PV-205 edition pagination:** Offsets advance by raw entries received. Tests cover known and unknown totals, nonstandard page sizes, bounded requests and cached Silver replay.
+
+**Completed — PV-205 edition batches:** The ingestion CLI selects bounded, distinct work IDs in lexical order. Manual continuation works even when the previous cursor is absent. Offline tests verify multi-work Silver output.
+
+**Completed — PV-301 title search keys:** Local search normalizes compatibility characters before case folding. Offline tests verify styled capitals, multilingual titles, missing keys and preservation of same-title works.
+
+**Completed — PV-301 batch lookup:** Repeated `--title` queries share a single title index. Tests verify collisions, missing titles, repeat queries and snapshot order.
+
+**Completed — PV-301 candidate recall:** The CLI evaluates distinct labeled pairs. Tests cover empty labels, duplicate labels, misses, extra candidates and wrong-query hits.
+
+**Completed — PV-301 multilingual retrieval:** The offline Wikidata reader uses labels and aliases without identifier claims. Candidate lists retain distinct works in first-hit order across overlapping title groups.
+
+**Completed — PV-301 retrieval comparison:** The CLI compares labeled pairs on the same queries, reporting both recall values and counts of recovered and lost pairs. Unlabeled candidates do not affect these counts.
+
+**Completed — PV-301 candidate workload:** `--workload` reports zero, one and multiple candidates per query for both strategies, including unlabeled candidates and queries with no results.
+
+**Completed — PV-301 title similarity:** Jaccard scoring ranks partial title matches with deterministic ties. Offline fixtures verify retrieval, recall and workload; live catalog quality remains unmeasured.
+
+**Your part:** Implement `volume_from_key` in `panelverse/resolution.py` following the [volume evidence contract](data-contracts.md#pv-302-volume-evidence). This first rules-based check annotates candidates for review.
 
 ```bash
-uv run --frozen python -m unittest -v tests.test_editions
+uv run --frozen python -m unittest -v tests.test_resolution
 uv run --frozen python -m unittest -v
 ```
 
-The offset and multi-page cache replay tests currently raise `NotImplementedError`.
+The two volume checks currently raise `NotImplementedError`.
 
 ## Implementation backlog
 
@@ -47,7 +65,7 @@ Week 1 includes Open Library search, batched Wikidata lookups, cached Bronze sto
 | PV-202 (done) | Record and reconcile run completion and expected request counts | An interrupted run cannot appear complete |
 | PV-203 (done) | Normalize work titles and author links to Parquet | Preserve multilingual text and lineage, rerun without duplicates |
 | PV-204 (done) | Build DuckDB and dbt coverage mart | Verify the fixture in data-contracts.md and a zero denominator |
-| PV-205 | Fetch editions separately | Validate ISBNs and retain parent work IDs |
-| PV-301 | Generate independent match candidates | Measure retrieval recall on labeled examples |
+| PV-205 (done) | Fetch editions separately | Validate ISBNs and retain parent work IDs |
+| PV-301 (done) | Generate independent match candidates | Measure retrieval recall on labeled examples |
 | PV-302 | Evaluate rules and optional AI providers | Compare on the same held-out pairs with no automatic merges |
 | PV-401 | Add orchestration and dashboard | Rebuild one run and show coverage, failures and freshness |

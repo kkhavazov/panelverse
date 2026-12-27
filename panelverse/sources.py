@@ -1,5 +1,6 @@
 """Keep source-specific URLs, paging and SPARQL separate from storage."""
 import re
+from collections.abc import Iterable
 
 SEARCH = "https://openlibrary.org/search.json"
 SPARQL = "https://query.wikidata.org/sparql"
@@ -28,10 +29,43 @@ def open_library(fetch, title, pages):
 EDITION_PAGE_SIZE = 50
 
 
+def select_edition_batch(work_ids: Iterable[str], after: str | None, limit: int) -> list[str]:
+    """Select up to limit distinct work IDs in lexical order after an exclusive cursor."""
+    result = []
+    work_ids = sorted(set(work_ids))
+    found = False
+    if after is None:
+        found = True
+    for work_id in work_ids:
+        if limit <= len(result):
+            break
+        if found:
+            result.append(work_id)
+            continue
+        elif work_id == after:
+            found = True
+        elif work_id > after:
+            found = True
+            result.append(work_id)
+        else:
+            continue
+    return result
+            
+
+
 def next_edition_offset(offset: int, received: int, total: int | None) -> int | None:
     """Return the next raw entry offset, or None when the page ends the sample."""
-    # TODO(learner) PV-205: Decide whether to continue using the edition paging contract.
-    raise NotImplementedError("PV-205: implement next_edition_offset")
+    if total is None:
+        if received < EDITION_PAGE_SIZE:
+            return None
+        else:
+            return offset + received
+    elif offset + received >= total:
+        return None
+    elif received == 0:
+        return None
+    else:
+        return offset + received
 
 
 def fetch_edition_page(fetch, work_id: str, offset: int = 0):
