@@ -1,6 +1,6 @@
 # PanelVerse
 
-**In progress — [PV-302](docs/roadmap.md): volume conflict evidence.** Rank a Silver snapshot with `uv run --frozen python -m panelverse.resolution --run-id RUN_ID --similar-title "Akira Vol. 1"`. The optional `--check-volumes` flag awaits `volume_from_key`.
+**In progress — [PV-302](docs/roadmap.md): configure mock confidence.** Inspect the review queue with `uv run --frozen python -m panelverse.resolution --run-id RUN_ID --similar-title "Akira Vol. 1" --review-queue`. Use `--check-volumes` instead for evidence in similarity order. Summarize [labeled pairs](docs/data-contracts.md#pv-302-work-pair-baseline) with `uv run --frozen python -m panelverse.resolution --run-id RUN_ID --work-pairs pairs.jsonl --metrics --match-recall`. Add `--mock-proposals responses.jsonl` to replay validated mock responses and `--compare-rules` to compare metrics and review workload. The optional `--min-confidence` flag awaits `parse_confidence_threshold`.
 
 Replace the similarity argument with `--title Dune --title Akira` for exact title keys, `--labels labels.jsonl` to measure [candidate recall](docs/data-contracts.md#pv-301-candidate-recall) or `--wikidata-items items.jsonl` to search [multilingual aliases](docs/data-contracts.md#pv-301-wikidata-aliases). Use `--labels labels.jsonl --compare-items items.jsonl --workload` to compare recall and candidate counts. Run `uv run --frozen python -m unittest -v tests.test_resolution` for offline fixtures.
 

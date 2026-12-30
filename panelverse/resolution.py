@@ -249,8 +249,11 @@ def find_similar_titles(silver_root: Path, run_id: str, title: str) -> list[dict
 
 def volume_from_key(key: str | None) -> int | None:
     """Read an explicit trailing volume number from a normalized title key."""
-    # TODO(learner) PV-302: Extract a supported volume suffix; leave unknowns as None.
-    raise NotImplementedError("PV-302: implement volume_from_key")
+    if key is None:
+        return None
+
+    match = re.search(r"\b(?:vol|volume|vol\.)\s+([0-9]+)$", key)
+    return int(match.group(1)) if match else None
 
 
 def volume_evidence(title: str, candidates: list[dict]) -> list[dict]:
@@ -265,19 +268,265 @@ def volume_evidence(title: str, candidates: list[dict]) -> list[dict]:
     return rows
 
 
+def review_reason(exact_title: bool, volume_conflict: bool | None) -> str:
+    """Choose a review reason using title and volume evidence."""
+    if volume_conflict:
+        return "volume_conflict"
+    if exact_title:
+        return "exact_title"
+    if volume_conflict is None:
+        return "partial_title"
+    return "same_volume"
+
+
+def rank_for_review(title: str, candidates: list[dict]) -> list[dict]:
+    """Group candidates by rule priority while retaining similarity order within groups."""
+    priority = {"volume_conflict": 0, "exact_title": 1, "same_volume": 2, "partial_title": 3}
+    key = title_search_key(title)
+    rows = []
+    for row in volume_evidence(title, candidates):
+        exact = key is not None and key == title_search_key(row["normalized_title"])
+        reason = review_reason(exact, row["volume_conflict"])
+        if reason not in priority:
+            raise ValueError(f"Unknown review reason: {reason}")
+        rows.append({**row, "review_reason": reason})
+    return sorted(rows, key=lambda row: priority[row["review_reason"]])
+
+
+def work_pair_decision(exact_title: bool, shared_author: bool, volume_conflict: bool | None) -> str:
+    """Propose a work-level decision for a labeled evaluation pair."""
+    if volume_conflict:
+            return "different"
+    if exact_title and shared_author:
+        return "same_work"
+
+    return "review"
+
+def _pair_features(record: dict) -> tuple[bool, bool, bool | None]:
+    def read_side(side: str) -> tuple[str | None, set[str]]:
+        work = record.get(side)
+        if not isinstance(work, dict):
+            raise ValueError(f"Expected a {side} work")
+        title = work.get("title")
+        authors = work.get("author_ids", [])
+        if title is not None and not isinstance(title, str):
+            raise ValueError(f"Invalid {side} title")
+        if not isinstance(authors, list) or not all(
+            isinstance(value, str) and re.fullmatch(r"Q[1-9][0-9]*", value) for value in authors
+        ):
+            raise ValueError(f"Invalid {side} author IDs")
+        return title_search_key(title), set(authors)
+
+    left, left_authors = read_side("left")
+    right, right_authors = read_side("right")
+    a, b = volume_from_key(left), volume_from_key(right)
+    conflict = None if a is None or b is None else a != b
+    return left is not None and left == right, bool(left_authors & right_authors), conflict
+
+
+DEFAULT_CONFIDENCE = 0.8
+
+
+def parse_confidence_threshold(value: str) -> float:
+    """Parse a CLI confidence threshold or raise ValueError for invalid settings."""
+    # TODO(learner) PV-302: Enforce the confidence threshold contract.
+    raise NotImplementedError("PV-302: implement parse_confidence_threshold")
+
+
+def validate_proposal(payload: object, *, threshold: float = DEFAULT_CONFIDENCE) -> str:
+    """Return a supported, confident work decision or route it to review."""
+    if payload is None or type(payload) != dict:
+        return "review"
+    if not payload:
+        return "review"
+    decisions = ["same_work", "different", "review"]
+
+    if payload.get("confidence") is None or payload.get("decision") is None:
+        return "review"
+    if isinstance(payload.get("confidence"),bool) or not isinstance(payload.get("confidence"),(int,float)) or payload["decision"] not in decisions:
+        return "review"
+    
+    elif payload["confidence"] >= threshold and payload["confidence"] <= 1.0:
+        return str(payload.get("decision"))
+    else:
+        return "review"
+
+def _read_mock_proposals(run_id: str, path: Path) -> dict[str, object]:
+    proposals = {}
+    with path.open(encoding="utf-8") as source:
+        for number, line in enumerate(source, 1):
+            record = json.loads(line)
+            if not isinstance(record, dict) or record.get("run_id") != run_id:
+                raise ValueError(f"Unexpected mock run on line {number}")
+            pair_id = record.get("pair_id")
+            if not isinstance(pair_id, str) or not pair_id.strip() or pair_id in proposals:
+                raise ValueError(f"Invalid or repeated mock pair ID on line {number}")
+            proposals[pair_id] = record.get("response")
+    return proposals
+
+
+def _read_work_pairs(run_id: str, path: Path):
+    seen = set()
+    allowed = {"same_work", "different", "review"}
+    with path.open(encoding="utf-8") as source:
+        for number, line in enumerate(source, 1):
+            record = json.loads(line)
+            if not isinstance(record, dict) or record.get("run_id") != run_id:
+                raise ValueError(f"Expected work pair for run {run_id} on line {number}")
+            pair_id = record.get("pair_id")
+            if not isinstance(pair_id, str) or not pair_id.strip() or pair_id in seen:
+                raise ValueError(f"Invalid or repeated pair ID on line {number}")
+            seen.add(pair_id)
+            label = record.get("label")
+            if not isinstance(label, str) or label not in allowed:
+                raise ValueError(f"Invalid work label on line {number}")
+            yield pair_id, label, _pair_features(record)
+
+
+def evaluate_work_pairs(run_id: str, path: Path, *, mock_proposals: Path | None = None,
+                        include_rules: bool = False, threshold: float = DEFAULT_CONFIDENCE) -> list[dict]:
+    """Replay labeled work pairs offline, keeping labels out of the decision inputs."""
+    results = []
+    proposals = _read_mock_proposals(run_id, mock_proposals) if mock_proposals is not None else None
+    for pair_id, label, features in _read_work_pairs(run_id, path):
+        if proposals is None:
+            decision = work_pair_decision(*features)
+        else:
+            decision = validate_proposal(proposals.pop(pair_id, None), threshold=threshold)
+            if features[2] and decision == "same_work":
+                decision = "review"
+        if decision not in ("same_work", "different", "review"):
+            raise ValueError(f"Invalid work decision for pair {pair_id}")
+        row = {"run_id": run_id, "pair_id": pair_id, "label": label,
+               "proposed": decision, "method": "rules_v1" if proposals is None else "mock_v1"}
+        if include_rules:
+            row["rules_decision"] = work_pair_decision(*features)
+        results.append(row)
+    if proposals:
+        raise ValueError("Mock proposals contain unknown pair IDs")
+    return results
+
+
+def work_pair_metrics(rows: Iterable[dict]) -> dict[str, int | float | None]:
+    """Summarize proposals from one evaluation run and method."""
+    false_matches = 0
+    pred_correct = 0
+    tp = 0
+    fp = 0
+    total = 0
+    for row in rows:
+        total += 1
+        if row["label"] == "different" and row["proposed"] == "same_work":
+            false_matches += 1
+        if row["proposed"] == "review":
+            pred_correct += 1
+        if row["proposed"] == "same_work" and row["label"] == "same_work":
+            tp += 1
+        elif row["proposed"] == "same_work" and row["label"] == "different":
+            fp += 1
+    if fp+tp == 0:
+        precision = None
+    else:
+        precision = tp/(fp+tp)
+    if total == 0:
+        review_rate = None
+    else:
+        review_rate = pred_correct/total
+    return {
+        "false_matches":false_matches,
+        "precision":precision,
+        "review_rate":review_rate
+            }
+
+
+def review_changes(decisions: Iterable[tuple[str, str]]) -> dict[str, int]:
+    """Measure movement into and out of review for aligned (rules, mock) decisions."""
+    left_review = 0
+    entered_review = 0
+    for decision in decisions:
+        if decision[0] == decision[1]:
+            continue
+        if decision[0] == "review":
+            left_review += 1
+        elif decision[1] == "review":
+            entered_review += 1
+
+    return {
+        "left_review":left_review,
+        "entered_review":entered_review
+    }
+
+
+def match_recall(rows: Iterable[dict]) -> float | None:
+    """Measure work-level recall over labeled evaluation pairs for one method."""
+    tp = 0
+    fn = 0
+    for row in rows:
+        if row["label"] == "same_work" and row["proposed"] == "same_work":
+            tp += 1
+        elif row["label"] == "same_work" and row["proposed"] != "same_work":
+            fn += 1
+    if fn+tp == 0:
+        return None
+    else:
+        return tp/(tp+fn)
+
+def compare_work_pairs(run_id: str, path: Path, mock_proposals: Path, *,
+                       include_recall: bool = False, threshold: float = DEFAULT_CONFIDENCE) -> dict:
+    """Compare both methods on the same offline pairs after conflict checks."""
+    rows = evaluate_work_pairs(run_id, path, mock_proposals=mock_proposals, include_rules=True,
+                               threshold=threshold)
+    def rules_rows():
+        for row in rows:
+            yield {"label": row["label"], "proposed": row["rules_decision"]}
+
+    decisions = ((row["rules_decision"], row["proposed"]) for row in rows)
+    report = {
+        "run_id": run_id, "pairs": len(rows),
+        "rules_v1": work_pair_metrics(rules_rows()), "mock_v1": work_pair_metrics(rows),
+        "review_changes": review_changes(decisions),
+    }
+    if include_recall:
+        report["rules_v1"]["match_recall"] = match_recall(rules_rows())
+        report["mock_v1"]["match_recall"] = match_recall(rows)
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--title", action="append", help="Repeat to search using one index")
     mode.add_argument("--similar-title", help="Rank candidate works by title token overlap")
+    mode.add_argument("--work-pairs", type=Path, help="Evaluate rules on labeled work pairs in JSONL")
+    parser.add_argument("--metrics", action="store_true", help="Summarize --work-pairs decisions")
+    parser.add_argument("--mock-proposals", type=Path, help="Replay offline JSONL responses with --work-pairs")
+    parser.add_argument("--min-confidence", type=parse_confidence_threshold,
+                        help="Minimum mock confidence, inclusive (default: 0.8)")
+    parser.add_argument("--compare-rules", action="store_true", help="Compare mock metrics with rules_v1")
+    parser.add_argument("--match-recall", action="store_true", help="Include work match recall with --metrics")
     mode.add_argument("--labels", type=Path, help="Evaluate candidate recall from JSONL labels")
     mode.add_argument("--wikidata-items", type=Path, help="Search a curated JSONL sample of work items")
     parser.add_argument("--compare-items", type=Path, help="Compare Wikidata aliases with --labels")
     parser.add_argument("--workload", action="store_true", help="Include candidate counts by query group")
     parser.add_argument("--check-volumes", action="store_true",
                         help="Show explicit volume conflicts with --similar-title")
+    parser.add_argument("--review-queue", action="store_true",
+                        help="Prioritize --similar-title results for manual review")
     args = parser.parse_args()
+    if args.metrics and args.work_pairs is None:
+        parser.error("--metrics requires --work-pairs")
+    if args.match_recall and not args.metrics:
+        parser.error("--match-recall requires --metrics")
+    if args.mock_proposals is not None and args.work_pairs is None:
+        parser.error("--mock-proposals requires --work-pairs")
+    if args.min_confidence is not None and args.mock_proposals is None:
+        parser.error("--min-confidence requires --mock-proposals")
+    threshold = DEFAULT_CONFIDENCE if args.min_confidence is None else args.min_confidence
+    if args.compare_rules and (args.mock_proposals is None or not args.metrics):
+        parser.error("--compare-rules requires --mock-proposals and --metrics")
+    if args.review_queue and args.similar_title is None:
+        parser.error("--review-queue requires --similar-title")
     if args.check_volumes and args.similar_title is None:
         parser.error("--check-volumes requires --similar-title")
     if args.compare_items is not None and args.labels is None:
@@ -285,9 +534,23 @@ def main() -> None:
     if args.workload and args.compare_items is None:
         parser.error("--workload requires --compare-items")
     try:
-        if args.similar_title is not None:
+        if args.compare_rules:
+            rows = compare_work_pairs(args.run_id, args.work_pairs, args.mock_proposals,
+                                      include_recall=args.match_recall, threshold=threshold)
+        elif args.work_pairs is not None:
+            rows = evaluate_work_pairs(args.run_id, args.work_pairs, mock_proposals=args.mock_proposals,
+                                       threshold=threshold)
+            if args.metrics:
+                method = "mock_v1" if args.mock_proposals is not None else "rules_v1"
+                metrics = work_pair_metrics(rows)
+                if args.match_recall:
+                    metrics["match_recall"] = match_recall(rows)
+                rows = {"run_id": args.run_id, "method": method, "pairs": len(rows), **metrics}
+        elif args.similar_title is not None:
             rows = find_similar_titles(Path("data/silver"), args.run_id, args.similar_title)
-            if args.check_volumes:
+            if args.review_queue:
+                rows = rank_for_review(args.similar_title, rows)
+            elif args.check_volumes:
                 rows = volume_evidence(args.similar_title, rows)
         elif args.compare_items is not None:
             rows = compare_retrieval(Path("data/silver"), args.run_id, args.labels, args.compare_items,
@@ -302,6 +565,8 @@ def main() -> None:
             rows = find_candidate_batches(Path("data/silver"), args.run_id, args.title)
     except (OSError, ValueError, NotImplementedError, pl.exceptions.PolarsError) as exc:
         parser.error(str(exc))
+    if args.metrics and args.min_confidence is not None:
+        rows["min_confidence"] = threshold
     print(json.dumps(rows, ensure_ascii=False))
 
 

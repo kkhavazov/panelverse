@@ -125,6 +125,71 @@ With `--workload`, the comparison report adds separate `baseline` and `aliases` 
 
 `--check-volumes` adds evidence to `--similar-title` results. `volume_from_key` receives a normalized key or `None`. Recognize a final standalone `vol`, `vol.` or `volume` followed by a space and an ASCII integer (including zero and leading zeros). Return `None` for unsupported formats such as bare numbers, ranges and Roman numerals. Never infer volume one. The conflict flag is null if either side is unknown, true for different explicit numbers and false for equal numbers. Equal numbers alone do not establish identity.
 
+## PV-302 review queue
+
+`--review-queue` prioritizes `--similar-title` candidates for manual inspection. Each row gets one reason, in descending review priority: `volume_conflict` for contradictory explicit numbers, `exact_title` for equal nonempty search keys, `same_volume` for explicit volume agreement, `partial_title` for other candidates. An unknown volume is not agreement. Conflicts take precedence even when evidence disagrees. Keep the prior rank within each group. This is an inspection order, not a ranking of match confidence. No canonical links are changed.
+
+## PV-302 work-pair baseline
+
+`--work-pairs` reads a curated UTF-8 JSONL evaluation file for the selected run, one pair per line. Use individual works, including individual volumes, not series, omnibus collections or editions. Keep whole works and series together when splitting evaluation data. Example:
+
+```json
+{"run_id":"A","pair_id":"p1","left":{"title":"Dune","author_ids":["Q1"]},"right":{"title":"DUNE","author_ids":["Q1"]},"label":"same_work"}
+```
+
+Use unique pair IDs and independently supplied author QIDs on both sides. Missing titles or authors supply no positive evidence. The baseline sees only equality of nonempty title keys, shared author evidence and the three-state volume conflict flag. Explicit volume conflicts take precedence and propose `different`. A `same_work` proposal requires an exact title and a shared author. Other cases go to `review`. These three strings are also the allowed labels. The report keeps labels separate from `rules_v1` proposals and writes no links.
+
+## PV-302 work-pair metrics
+
+`--work-pairs pairs.jsonl --metrics` reports the run ID, method, total pairs and three metrics. The learner function receives one iterable of validated evaluation rows for one method and returns only:
+
+- `false_matches`: number of `same_work` proposals labeled `different`. These are proposals, not actual merges.
+- `precision`: fraction of `same_work` proposals with a definitive label that are labeled `same_work`. Exclude unresolved `review` labels from precision. Return null if no proposal qualifies.
+- `review_rate`: fraction of all rows proposed as `review`, including rows whose label is unresolved. Return null for an empty input.
+
+## PV-302 mock proposals
+
+`--work-pairs pairs.jsonl --mock-proposals responses.jsonl` replays offline responses without network calls or writes. Each response line has a run and pair ID and a response payload:
+
+```json
+{"run_id":"A","pair_id":"p1","response":{"decision":"same_work","confidence":0.9}}
+```
+
+`validate_proposal` receives only the response payload. It must be a dictionary with a decision of `same_work`, `different` or `review` and numeric confidence (int or float, excluding booleans) between 0.8 and 1 inclusive. Route missing, unsupported, malformed or low-confidence responses to `review`. The threshold is for this exercise in offline evaluation, not a calibrated probability.
+
+Replay rejects mismatched runs, duplicate IDs and unknown pairs. Missing responses remain in the evaluation. Explicit volume conflicts override a positive mock proposal to `review`. `--metrics` identifies mock results as `mock_v1`. No proposals are merged.
+
+## PV-302 paired comparison
+
+Add `--compare-rules` to `--work-pairs pairs.jsonl --mock-proposals responses.jsonl --metrics`.
+Both methods evaluate the same pairs. The report includes `run_id`, `pairs`, the existing metrics
+under `rules_v1` and `mock_v1`, and `review_changes`.
+
+`review_changes` receives a single-pass iterable of `(rules_decision, mock_decision)` tuples
+after conflict checks. Return two integer counts: `left_review` for pairs reviewed only by
+rules and `entered_review` for pairs reviewed only by the mock method. Count repeated tuples
+as separate pairs. Empty input gives two zeros. These counts measure workload, not correctness.
+
+## PV-302 work match recall
+
+`--match-recall` adds `match_recall` to `--work-pairs ... --metrics`, separately for
+each method when comparing. The input is a single-pass iterable of evaluation rows
+with `label` and `proposed`. Measure the fraction of pairs labeled `same_work` that
+the method proposes as `same_work`. Both `different` and `review` miss a known
+match. Exclude `different` and unresolved `review` labels. Return `None` (JSON null)
+when there are no known matches. This measures classification on supplied pairs,
+not retrieval or end-to-end recall.
+
+## PV-302 confidence threshold
+
+`--min-confidence` is optional with `--mock-proposals`. The default remains 0.8.
+`parse_confidence_threshold` receives CLI text and returns a finite float in [0, 1],
+including both endpoints. Raise `ValueError` for invalid text, NaN, infinities or
+out-of-range settings so argparse stops before evaluation. An explicit threshold
+appears as `min_confidence` in the metrics report and applies only to mock decisions.
+Provider confidence must still be numeric, never a string. A score equal to the
+threshold qualifies. Volume conflicts still override positive mock decisions.
+
 ## Dataset grains
 
 | Dataset | Grain | Validation |

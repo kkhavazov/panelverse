@@ -1,4 +1,4 @@
-# PV-302 · Detect explicit volume conflicts (in progress)
+# PV-302 · Configure mock confidence (in progress)
 
 **Completed — PV-201:** The inspector uses the same selector for latest and explicit runs. Offline tests verify that both modes agree for the latest run, cached pages count, failed requests stay visible, and modified files fail checksum validation.
 
@@ -46,14 +46,28 @@
 
 **Completed — PV-301 title similarity:** Jaccard scoring ranks partial title matches with deterministic ties. Offline fixtures verify retrieval, recall and workload; live catalog quality remains unmeasured.
 
-**Your part:** Implement `volume_from_key` in `panelverse/resolution.py` following the [volume evidence contract](data-contracts.md#pv-302-volume-evidence). This first rules-based check annotates candidates for review.
+**Completed — PV-302 volume evidence:** Explicit trailing volume numbers produce conflict, agreement or unknown evidence. Offline CLI checks confirm that malformed markers stay unknown.
+
+**Completed — PV-302 review queue:** The CLI prioritizes explicit volume conflicts and preserves similarity rank inside each review group. Unknown volumes remain distinct from agreement.
+
+**Completed — PV-302 work-pair baseline:** `rules_v1` gives explicit volume conflicts precedence over title and author evidence. Offline checks cover missing authors, normalized titles and abstention.
+
+**Completed — PV-302 work-pair metrics:** `--metrics` reports false matches, precision on resolved positive proposals and review rate across all pairs. Unresolved labels do not count as false matches.
+
+**Completed — PV-302 mock proposals:** Offline replay validates decisions and confidence, keeps missing responses in review and overrides positive matches with conflicting volumes. The CLI reports `mock_v1` metrics without merging links.
+
+**Completed — PV-302 paired comparison:** `--compare-rules` reports both methods' metrics and counts pairs entering and leaving review. Offline checks verify that identical review rates can hide changes in the reviewed pairs.
+
+**Completed — PV-302 work match recall:** `--match-recall` measures known matches found by each method. Offline tests distinguish no known positives from missing all positives and keep abstentions in the denominator.
+
+**Your part:** Implement `parse_confidence_threshold` in `panelverse/resolution.py` following the [confidence threshold contract](data-contracts.md#pv-302-confidence-threshold).
 
 ```bash
-uv run --frozen python -m unittest -v tests.test_resolution
+uv run --frozen python -m unittest -v tests.test_resolution.ConfidenceThreshold
 uv run --frozen python -m unittest -v
 ```
 
-The two volume checks currently raise `NotImplementedError`.
+The three confidence threshold checks currently raise `NotImplementedError`.
 
 ## Implementation backlog
 
