@@ -1,4 +1,4 @@
-# PV-302 · Configure mock confidence (in progress)
+# PV-302 · Preview provider inputs offline (in progress)
 
 **Completed — PV-201:** The inspector uses the same selector for latest and explicit runs. Offline tests verify that both modes agree for the latest run, cached pages count, failed requests stay visible, and modified files fail checksum validation.
 
@@ -60,14 +60,24 @@
 
 **Completed — PV-302 work match recall:** `--match-recall` measures known matches found by each method. Offline tests distinguish no known positives from missing all positives and keep abstentions in the denominator.
 
-**Your part:** Implement `parse_confidence_threshold` in `panelverse/resolution.py` following the [confidence threshold contract](data-contracts.md#pv-302-confidence-threshold).
+**Completed — PV-302 confidence threshold:** `--min-confidence` accepts finite values from 0 to 1 inclusive. Offline CLI checks verify that only mock decisions change and explicit thresholds appear in metrics.
+
+**Completed — PV-302 offline sweep:** The CLI compares distinct thresholds in ascending order on the same saved responses. Tests verify independent result rows even when a callback reuses its dictionary.
+
+**Completed — PV-302 split audit:** `--audit-splits` reports shared group IDs in sorted order, including series found on opposite sides of different pairs.
+
+**Completed — PV-302 overlap impact:** `--impact` counts each affected held-out pair once, including repeated group combinations under distinct pair IDs.
+
+**Completed — PV-302 strict split audit:** `--fail-on-overlap` preserves the audit JSON and exits 1 on overlap, 0 for disjoint groups. Invalid inputs exit 2.
+
+**Your part:** Implement `provider_work` in `panelverse/resolution.py` following the [provider preview contract](data-contracts.md#pv-302-provider-preview).
 
 ```bash
-uv run --frozen python -m unittest -v tests.test_resolution.ConfidenceThreshold
+uv run --frozen python -m unittest -v tests.test_resolution.ProviderPreview
 uv run --frozen python -m unittest -v
 ```
 
-The three confidence threshold checks currently raise `NotImplementedError`.
+The two preview checks currently raise `NotImplementedError`.
 
 ## Implementation backlog
 

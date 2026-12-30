@@ -14,8 +14,8 @@ from panelverse.resolution import (
     find_similar_titles, search_wikidata_items, title_search_key, token_similarity,
     rank_for_review, review_reason, volume_evidence, volume_from_key,
     compare_work_pairs, evaluate_work_pairs, main, match_recall, parse_confidence_threshold,
-    review_changes, validate_proposal,
-    work_pair_decision, work_pair_metrics,
+    affected_pair_count, audit_work_splits, review_changes, shared_groups, threshold_sweep, validate_proposal,
+    provider_work, split_audit_exit_code, work_pair_decision, work_pair_metrics,
 )
 
 
@@ -198,6 +198,173 @@ class ConfidenceThreshold(unittest.TestCase):
                 self.assertEqual(report["min_confidence"], float(threshold))
                 self.assertEqual(report["rules_v1"]["match_recall"], 1.0)
                 self.assertEqual(report["mock_v1"]["match_recall"], expected)
+
+
+class ProviderPreview(unittest.TestCase):
+    def test_missing_evidence_and_independent_author_list(self):
+        self.assertEqual(provider_work({}), {"title": None, "author_ids": []})
+        work = {"title": None, "author_ids": ["Q2", "Q1"], "group_id": "series:x"}
+        output = provider_work(work)
+        self.assertEqual(output, {"title": None, "author_ids": ["Q2", "Q1"]})
+        output["author_ids"].clear()
+        self.assertEqual(work, {"title": None, "author_ids": ["Q2", "Q1"], "group_id": "series:x"})
+
+    def test_cli_keeps_labels_and_identifiers_out_of_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pairs.jsonl"
+            pair = {
+                "run_id": "A", "pair_id": "p1", "label": "same_work",
+                "left": {"title": "砂の惑星", "group_id": "work:dune", "work_id": "OL1W"},
+                "right": {"title": "Dune", "author_ids": ["Q1"], "notes": "known match"},
+            }
+            path.write_text(json.dumps(pair), encoding="utf-8")
+            command = ["resolution", "--run-id", "A", "--preview-requests", str(path)]
+            with patch("sys.argv", command), redirect_stdout(StringIO()) as output:
+                main()
+            self.assertEqual(json.loads(output.getvalue()), [{"pair_id": "p1", "payload": {
+                "left": {"title": "砂の惑星", "author_ids": []},
+                "right": {"title": "Dune", "author_ids": ["Q1"]},
+            }}])
+
+
+class StrictSplitAudit(unittest.TestCase):
+    def test_exit_status_without_optional_impact(self):
+        report = {"run_id": "A", "calibration_pairs": 2, "held_out_pairs": 1, "shared_groups": []}
+        self.assertEqual(split_audit_exit_code(report), 0)
+        self.assertEqual(split_audit_exit_code({**report, "shared_groups": ["A", "B"]}), 1)
+
+    def test_strict_cli_preserves_json_on_failure_and_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calibration = Path(tmp) / "calibration.jsonl"
+            held_out = Path(tmp) / "held-out.jsonl"
+            calibration.write_text(
+                '{"run_id":"A","pair_id":"1","left":{"group_id":"A"},'
+                '"right":{"group_id":"B"},"label":"different"}\n', encoding="utf-8")
+            command = ["resolution", "--run-id", "A", "--audit-splits", str(calibration), str(held_out),
+                       "--impact", "--fail-on-overlap"]
+            for group, expected in [("B", 1), ("C", 0)]:
+                held_out.write_text(json.dumps({
+                    "run_id": "A", "pair_id": "2", "label": "different",
+                    "left": {"group_id": group}, "right": {"group_id": "D"},
+                }), encoding="utf-8")
+                with patch("sys.argv", command), redirect_stdout(StringIO()) as output:
+                    with self.assertRaises(SystemExit) as exit_status:
+                        main()
+                self.assertEqual(exit_status.exception.code, expected)
+                self.assertEqual(json.loads(output.getvalue())["affected_held_out_pairs"], expected)
+
+
+class SplitImpact(unittest.TestCase):
+    def test_counts_pairs_not_sides_or_unique_combinations(self):
+        pairs = iter([("A", "B"), ("A", "A"), ("X", "B"), ("A", "X"), ("A", "X"), ("X", "Y")])
+        self.assertEqual(affected_pair_count(pairs, {"A", "B"}), 5)
+        self.assertEqual(affected_pair_count([], {"A"}), 0)
+        self.assertEqual(affected_pair_count([("A", "B")], set()), 0)
+
+    def test_cli_reports_held_out_impact_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calibration = Path(tmp) / "calibration.jsonl"
+            held_out = Path(tmp) / "held-out.jsonl"
+            for path, pairs in [(calibration, [("1", "A", "B")]),
+                                (held_out, [("2", "A", "B"), ("3", "C", "A"), ("4", "X", "Y")])]:
+                with path.open("w", encoding="utf-8") as output:
+                    for pair_id, left, right in pairs:
+                        print(json.dumps({"run_id": "A", "pair_id": pair_id, "label": "review",
+                                          "left": {"group_id": left}, "right": {"group_id": right}}),
+                              file=output)
+            command = ["resolution", "--run-id", "A", "--audit-splits", str(calibration), str(held_out), "--impact"]
+            with patch("sys.argv", command), redirect_stdout(StringIO()) as output:
+                main()
+            self.assertEqual(json.loads(output.getvalue()), {
+                "run_id": "A", "calibration_pairs": 1, "held_out_pairs": 3,
+                "shared_groups": ["A", "B"], "affected_held_out_pairs": 2,
+            })
+
+
+class SplitAudit(unittest.TestCase):
+    def test_shared_groups_are_sorted_and_exclusive_groups_omitted(self):
+        self.assertEqual(shared_groups({"Z", "A", "C"}, {"B", "Z", "A"}), ["A", "Z"])
+        self.assertEqual(shared_groups({"A"}, {"B"}), [])
+
+    def test_series_crosses_sides_despite_different_volumes_and_pair_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calibration = Path(tmp) / "calibration.jsonl"
+            held_out = Path(tmp) / "held-out.jsonl"
+            calibration.write_text(
+                '{"run_id":"A","pair_id":"1","left":{"group_id":"series:akira","title":"Akira Vol. 1"},'
+                '"right":{"group_id":"work:x"},"label":"different"}\n', encoding="utf-8")
+            held_out.write_text(
+                '{"run_id":"A","pair_id":"2","left":{"group_id":"work:y"},'
+                '"right":{"group_id":"series:akira","title":"Akira Vol. 2"},"label":"different"}\n',
+                encoding="utf-8")
+            self.assertEqual(audit_work_splits("A", calibration, held_out), {
+                "run_id": "A", "calibration_pairs": 1, "held_out_pairs": 1,
+                "shared_groups": ["series:akira"],
+            })
+            with self.assertRaisesRegex(ValueError, "Repeated pair ID"):
+                audit_work_splits("A", calibration, calibration)
+
+    def test_missing_group_is_not_evidence_of_separation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pairs.jsonl"
+            path.write_text('{"run_id":"A","pair_id":"1","left":{},"right":{},"label":"review"}\n',
+                            encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "group_id"):
+                audit_work_splits("A", path, path)
+
+
+class ThresholdSweep(unittest.TestCase):
+    def test_distinct_thresholds_keep_their_values_when_metrics_are_reused(self):
+        all_review = {"precision": None, "review_rate": 1.0}
+
+        def evaluate(threshold):
+            return all_review
+
+        rows = threshold_sweep([0.7, 0.9], evaluate)
+        self.assertEqual([row["min_confidence"] for row in rows], [0.7, 0.9])
+
+    def test_each_threshold_evaluated_once_in_order(self):
+        calls = []
+
+        def evaluate(value):
+            calls.append(value)
+            return {"precision": None, "review_rate": 1.0}
+
+        self.assertEqual(threshold_sweep(iter(()), evaluate), [])
+        rows = threshold_sweep(iter([1.0, 0.0, 0.75, 0.0]), evaluate)
+        self.assertEqual(calls, [0.0, 0.75, 1.0])
+        self.assertEqual(rows, [
+            {"min_confidence": 0.0, "precision": None, "review_rate": 1.0},
+            {"min_confidence": 0.75, "precision": None, "review_rate": 1.0},
+            {"min_confidence": 1.0, "precision": None, "review_rate": 1.0},
+        ])
+
+    def test_cli_replays_same_pairs_at_each_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pairs = Path(tmp) / "pairs.jsonl"
+            mocks = Path(tmp) / "responses.jsonl"
+            pairs.write_text(
+                '{"run_id":"A","pair_id":"a","left":{},"right":{},"label":"same_work"}\n'
+                '{"run_id":"A","pair_id":"b","left":{},"right":{},"label":"different"}\n',
+                encoding="utf-8",
+            )
+            mocks.write_text(
+                '{"run_id":"A","pair_id":"b","response":{"decision":"same_work","confidence":0.7}}\n'
+                '{"run_id":"A","pair_id":"a","response":{"decision":"same_work","confidence":0.9}}\n',
+                encoding="utf-8",
+            )
+            command = ["resolution", "--run-id", "A", "--work-pairs", str(pairs),
+                       "--mock-proposals", str(mocks), "--metrics", "--sweep-confidence", "0.9", "0.7"]
+            with patch("sys.argv", command), redirect_stdout(StringIO()) as output:
+                main()
+            self.assertEqual(json.loads(output.getvalue()), {
+                "run_id": "A", "method": "mock_v1", "pairs": 2, "sweep": [
+                    {"min_confidence": 0.7, "false_matches": 1, "precision": 0.5,
+                     "review_rate": 0.0, "match_recall": 1.0},
+                    {"min_confidence": 0.9, "false_matches": 0, "precision": 1.0,
+                     "review_rate": 0.5, "match_recall": 1.0},
+                ],
+            })
 
 
 class MatchRecall(unittest.TestCase):

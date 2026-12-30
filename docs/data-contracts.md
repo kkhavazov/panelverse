@@ -190,6 +190,54 @@ appears as `min_confidence` in the metrics report and applies only to mock decis
 Provider confidence must still be numeric, never a string. A score equal to the
 threshold qualifies. Volume conflicts still override positive mock decisions.
 
+## PV-302 offline sweep
+
+`--work-pairs pairs.jsonl --mock-proposals responses.jsonl --metrics --sweep-confidence 0.7 0.8 0.9`
+compares mock thresholds on one fixed set of pairs. Use calibration data for tuning and
+reserve held-out pairs for final evaluation. The sweep always includes match recall.
+
+`threshold_sweep` receives a possibly single-pass iterable of validated floats and
+an `evaluate` callback accepting one float and returning a metrics dictionary.
+Call it exactly once per distinct threshold in ascending order. Return a list of
+flat dictionaries, each containing `min_confidence` and all returned metric fields.
+Empty input returns an empty list. No threshold is selected automatically.
+
+## PV-302 split audit
+
+`--audit-splits calibration.jsonl held-out.jsonl` reads two nonempty work-pair files for
+the same run. Pair IDs must be unique across both files. For this audit only, each
+side requires a nonblank, trimmed `group_id` string. Use one curated ID for an entire
+series (e.g. `series:akira`) or a standalone work across sources and translations.
+Group IDs are case-sensitive and never enter matching decisions.
+
+`shared_groups` takes two sets of IDs and returns a lexicographically sorted list of
+IDs present in both, or `[]` if none overlap. The audit reports both pair counts and
+the shared IDs. Resolve any overlap before using the held-out file for final scoring.
+The audit cannot detect inconsistent group assignments.
+
+`--impact` adds `affected_held_out_pairs`. `affected_pair_count` receives a single-pass
+iterable of held-out `(left_group, right_group)` tuples and the set of shared IDs.
+Count each pair with at least one shared ID once, even when both sides overlap.
+Repeated tuples represent separate pair IDs. Empty inputs yield zero.
+
+`--fail-on-overlap` turns the audit into a quality gate. `split_audit_exit_code`
+receives a valid audit report and returns integer status 0 for disjoint groups or
+1 for any overlap, with or without `--impact`. The CLI prints the same JSON in
+both cases. Invalid inputs are handled separately by argparse (status 2).
+Without the flag, a valid audit remains informational.
+
+## PV-302 provider preview
+
+`--preview-requests pairs.jsonl` reads validated work pairs and prints one JSON array
+in input order. Each entry has a local `pair_id` and a `payload` containing only
+`left` and `right`. No network calls or writes occur.
+
+`provider_work` receives one validated side and returns a fresh dictionary with
+exactly `title` (original string or null if absent) and `author_ids` (an independent
+list in original order, empty if absent). Preserve the source record. Exclude all
+other fields, including group IDs, work identifiers and notes. Author IDs are
+independently supplied evidence. Labels and routing IDs stay outside the payload.
+
 ## Dataset grains
 
 | Dataset | Grain | Validation |

@@ -1,6 +1,6 @@
 """Find candidate works by title in one Silver snapshot."""
 import argparse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import json
 from pathlib import Path
 import re
@@ -329,9 +329,14 @@ DEFAULT_CONFIDENCE = 0.8
 
 def parse_confidence_threshold(value: str) -> float:
     """Parse a CLI confidence threshold or raise ValueError for invalid settings."""
-    # TODO(learner) PV-302: Enforce the confidence threshold contract.
-    raise NotImplementedError("PV-302: implement parse_confidence_threshold")
-
+    try:
+        res = float(value)
+    except:
+        raise ValueError()
+    if res >= 0 and res <=1:
+        return res
+    else:
+        raise ValueError()
 
 def validate_proposal(payload: object, *, threshold: float = DEFAULT_CONFIDENCE) -> str:
     """Return a supported, confident work decision or route it to review."""
@@ -365,7 +370,7 @@ def _read_mock_proposals(run_id: str, path: Path) -> dict[str, object]:
     return proposals
 
 
-def _read_work_pairs(run_id: str, path: Path):
+def _read_pair_records(run_id: str, path: Path):
     seen = set()
     allowed = {"same_work", "different", "review"}
     with path.open(encoding="utf-8") as source:
@@ -380,7 +385,19 @@ def _read_work_pairs(run_id: str, path: Path):
             label = record.get("label")
             if not isinstance(label, str) or label not in allowed:
                 raise ValueError(f"Invalid work label on line {number}")
-            yield pair_id, label, _pair_features(record)
+            yield number, record, _pair_features(record)
+
+
+def _read_work_pairs(run_id: str, path: Path):
+    for _, record, features in _read_pair_records(run_id, path):
+        yield record["pair_id"], record["label"], features
+
+
+def _mock_decision(payload: object, conflict: bool | None, threshold: float) -> str:
+    decision = validate_proposal(payload, threshold=threshold)
+    if conflict and decision == "same_work":
+        return "review"
+    return decision
 
 
 def evaluate_work_pairs(run_id: str, path: Path, *, mock_proposals: Path | None = None,
@@ -392,9 +409,7 @@ def evaluate_work_pairs(run_id: str, path: Path, *, mock_proposals: Path | None 
         if proposals is None:
             decision = work_pair_decision(*features)
         else:
-            decision = validate_proposal(proposals.pop(pair_id, None), threshold=threshold)
-            if features[2] and decision == "same_work":
-                decision = "review"
+            decision = _mock_decision(proposals.pop(pair_id, None), features[2], threshold)
         if decision not in ("same_work", "different", "review"):
             raise ValueError(f"Invalid work decision for pair {pair_id}")
         row = {"run_id": run_id, "pair_id": pair_id, "label": label,
@@ -492,6 +507,103 @@ def compare_work_pairs(run_id: str, path: Path, mock_proposals: Path, *,
     return report
 
 
+def threshold_sweep(thresholds: Iterable[float], evaluate: Callable[[float], dict]) -> list[dict]:
+    """Build one metrics row per distinct threshold in ascending order."""
+    result = []
+    for threshold in sorted(set(thresholds)):
+        evaluation = evaluate(threshold).copy()
+        evaluation["min_confidence"] = threshold
+        result.append(evaluation)
+    return result
+
+
+def sweep_mock_pairs(run_id: str, path: Path, mock_proposals: Path, thresholds: Iterable[float]) -> dict:
+    """Load both files once so all thresholds see identical evidence."""
+    proposals = _read_mock_proposals(run_id, mock_proposals)
+    pairs = [
+        (label, features[2], proposals.pop(pair_id, None))
+        for pair_id, label, features in _read_work_pairs(run_id, path)
+    ]
+    if proposals:
+        raise ValueError("Mock proposals contain unknown pair IDs")
+
+    def evaluate(threshold: float) -> dict:
+        rows = [
+            {"label": label, "proposed": _mock_decision(payload, conflict, threshold)}
+            for label, conflict, payload in pairs
+        ]
+        return {**work_pair_metrics(rows), "match_recall": match_recall(rows)}
+
+    return {"run_id": run_id, "method": "mock_v1", "pairs": len(pairs),
+            "sweep": threshold_sweep(thresholds, evaluate)}
+
+
+def shared_groups(calibration: set[str], held_out: set[str]) -> list[str]:
+    """Report group IDs present in both splits in deterministic order."""
+    result = calibration&held_out
+    return list(sorted(result))
+
+def affected_pair_count(pairs: Iterable[tuple[str, str]], shared: set[str]) -> int:
+    """Count held-out pairs exposed to shared groups."""
+    counter = 0
+    for pair in pairs:
+        if pair[0] in shared or pair[1] in shared:
+            counter+=1
+    return counter
+
+def audit_work_splits(run_id: str, calibration: Path, held_out: Path, *, impact: bool = False) -> dict:
+    """Audit curated group identities separately from classification inputs."""
+    def read_split(path):
+        groups = {}
+        for number, record, _ in _read_pair_records(run_id, path):
+            for side in ("left", "right"):
+                group = record[side].get("group_id")
+                if not isinstance(group, str) or not group.strip() or group != group.strip():
+                    raise ValueError(f"Invalid {side} group_id on line {number}")
+            groups[record["pair_id"]] = (record["left"]["group_id"], record["right"]["group_id"])
+        if not groups:
+            raise ValueError("Expected a nonempty split")
+        return groups
+
+    calibration_pairs = read_split(calibration)
+    held_out_pairs = read_split(held_out)
+    if not calibration_pairs.keys().isdisjoint(held_out_pairs):
+        raise ValueError("Repeated pair ID across splits")
+    overlap = shared_groups(
+        {group for pair in calibration_pairs.values() for group in pair},
+        {group for pair in held_out_pairs.values() for group in pair},
+    )
+    report = {"run_id": run_id, "calibration_pairs": len(calibration_pairs),
+              "held_out_pairs": len(held_out_pairs), "shared_groups": overlap}
+    if impact:
+        report["affected_held_out_pairs"] = affected_pair_count(held_out_pairs.values(), set(overlap))
+    return report
+
+
+def split_audit_exit_code(report: dict) -> int:
+    """Return the process status for a strict split audit."""
+    if report["shared_groups"] != []:
+        return 1
+    return 0
+
+
+def provider_work(work: dict) -> dict:
+    """Project one validated work onto the fields allowed in provider requests."""
+    # TODO(learner) PV-302: Follow the provider preview contract.
+    raise NotImplementedError("PV-302: implement provider_work")
+
+
+def preview_requests(run_id: str, path: Path) -> list[dict]:
+    """Keep local routing IDs outside the offline provider payload."""
+    return [
+        {"pair_id": record["pair_id"], "payload": {
+            "left": provider_work(record["left"]),
+            "right": provider_work(record["right"]),
+        }}
+        for _, record, _ in _read_pair_records(run_id, path)
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
@@ -499,10 +611,19 @@ def main() -> None:
     mode.add_argument("--title", action="append", help="Repeat to search using one index")
     mode.add_argument("--similar-title", help="Rank candidate works by title token overlap")
     mode.add_argument("--work-pairs", type=Path, help="Evaluate rules on labeled work pairs in JSONL")
+    mode.add_argument("--preview-requests", type=Path, help="Preview provider inputs from labeled pairs offline")
+    mode.add_argument("--audit-splits", nargs=2, type=Path, metavar=("CALIBRATION", "HELD_OUT"),
+                      help="Check two labeled pair files for shared work or series groups")
+    parser.add_argument("--impact", action="store_true", help="Count affected held-out pairs in --audit-splits")
+    parser.add_argument("--fail-on-overlap", action="store_true",
+                        help="Exit with status 1 if --audit-splits finds shared groups")
     parser.add_argument("--metrics", action="store_true", help="Summarize --work-pairs decisions")
     parser.add_argument("--mock-proposals", type=Path, help="Replay offline JSONL responses with --work-pairs")
-    parser.add_argument("--min-confidence", type=parse_confidence_threshold,
-                        help="Minimum mock confidence, inclusive (default: 0.8)")
+    confidence = parser.add_mutually_exclusive_group()
+    confidence.add_argument("--min-confidence", type=parse_confidence_threshold,
+                            help="Minimum mock confidence, inclusive (default: 0.8)")
+    confidence.add_argument("--sweep-confidence", nargs="+", type=parse_confidence_threshold,
+                            help="Compare mock metrics at multiple confidence thresholds")
     parser.add_argument("--compare-rules", action="store_true", help="Compare mock metrics with rules_v1")
     parser.add_argument("--match-recall", action="store_true", help="Include work match recall with --metrics")
     mode.add_argument("--labels", type=Path, help="Evaluate candidate recall from JSONL labels")
@@ -514,6 +635,10 @@ def main() -> None:
     parser.add_argument("--review-queue", action="store_true",
                         help="Prioritize --similar-title results for manual review")
     args = parser.parse_args()
+    if args.impact and not args.audit_splits:
+        parser.error("--impact requires --audit-splits")
+    if args.fail_on_overlap and not args.audit_splits:
+        parser.error("--fail-on-overlap requires --audit-splits")
     if args.metrics and args.work_pairs is None:
         parser.error("--metrics requires --work-pairs")
     if args.match_recall and not args.metrics:
@@ -522,6 +647,11 @@ def main() -> None:
         parser.error("--mock-proposals requires --work-pairs")
     if args.min_confidence is not None and args.mock_proposals is None:
         parser.error("--min-confidence requires --mock-proposals")
+    if args.sweep_confidence is not None:
+        if args.mock_proposals is None or not args.metrics:
+            parser.error("--sweep-confidence requires --mock-proposals and --metrics")
+        if args.compare_rules:
+            parser.error("--sweep-confidence cannot be combined with --compare-rules")
     threshold = DEFAULT_CONFIDENCE if args.min_confidence is None else args.min_confidence
     if args.compare_rules and (args.mock_proposals is None or not args.metrics):
         parser.error("--compare-rules requires --mock-proposals and --metrics")
@@ -534,7 +664,17 @@ def main() -> None:
     if args.workload and args.compare_items is None:
         parser.error("--workload requires --compare-items")
     try:
-        if args.compare_rules:
+        if args.preview_requests is not None:
+            rows = preview_requests(args.run_id, args.preview_requests)
+        elif args.audit_splits:
+            rows = audit_work_splits(args.run_id, *args.audit_splits, impact=args.impact)
+            if args.fail_on_overlap:
+                status = split_audit_exit_code(rows)
+                print(json.dumps(rows, ensure_ascii=False))
+                parser.exit(status)
+        elif args.sweep_confidence is not None:
+            rows = sweep_mock_pairs(args.run_id, args.work_pairs, args.mock_proposals, args.sweep_confidence)
+        elif args.compare_rules:
             rows = compare_work_pairs(args.run_id, args.work_pairs, args.mock_proposals,
                                       include_recall=args.match_recall, threshold=threshold)
         elif args.work_pairs is not None:
